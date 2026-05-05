@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+.venv/
+venv/
+env/
+.env
+
+# Investigation packages (potentially sensitive)
+InvestigationPackage_*.zip
+
+# Credential and secrets files
+*.secret
+*.secrets
+*.key
+*.pem
+*.pfx
+*.p12
+config.local.*
+secrets.local.*
+
+# PowerShell
+*.ps1xml
+
+# macOS
+.DS_Store
+
+# Windows
+Thumbs.db
+Desktop.ini
+
+# VS Code
+.vscode/
+
+# Onboarding/offboarding packages (contain tenant-specific configuration)
+WindowsDefenderATPOnboarding*.zip
+WindowsDefenderATPOffboarding*.zip

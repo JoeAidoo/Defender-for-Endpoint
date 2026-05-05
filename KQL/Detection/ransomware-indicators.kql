@@ -1,0 +1,60 @@
+// Custom Detection Rule: Ransomware Indicators
+// Detects behaviors commonly associated with ransomware execution:
+//   1. Mass file renames (extension changes indicating encryption)
+//   2. Shadow copy deletion (vssadmin, wmic, PowerShell)
+//   3. Backup catalog deletion (wbadmin)
+//   4. Recovery mode modification (bcdedit /set recoveryenabled no)
+//
+// MITRE ATT&CK:
+//   T1486 – Data Encrypted for Impact
+//   T1490 – Inhibit System Recovery
+//
+// Tables: DeviceFileEvents, DeviceProcessEvents
+// Recommended alert severity: High
+// Recommended alert category: Impact
+
+// ─── 1. Mass File Renaming (potential encryption) ────────────────────────────
+let MassFileRenames =
+DeviceFileEvents
+| where Timestamp > ago(1h)
+| where ActionType == "FileRenamed"
+| summarize RenameCount = count(), Extensions = make_set(tostring(split(FileName, ".")[-1]))
+    by DeviceName, InitiatingProcessFileName, InitiatingProcessId, bin(Timestamp, 5m)
+| where RenameCount > 50   // Tune threshold to match environment baseline
+| extend Indicator = "MassFileRename"
+| project Timestamp, DeviceName, Indicator, Detail = strcat(RenameCount, " renames by ", InitiatingProcessFileName),
+    InitiatingProcessFileName, InitiatingProcessId, Extensions;
+
+// ─── 2. Shadow Copy Deletion ─────────────────────────────────────────────────
+let ShadowCopyDeletion =
+DeviceProcessEvents
+| where Timestamp > ago(1h)
+| where
+    (FileName =~ "vssadmin.exe" and ProcessCommandLine has_any ("delete shadows", "resize shadowstorage")) or
+    (FileName =~ "wmic.exe" and ProcessCommandLine has "shadowcopy" and ProcessCommandLine has "delete") or
+    (FileName in~ ("powershell.exe", "pwsh.exe") and ProcessCommandLine has_any ("Delete-Volume", "Get-WmiObject Win32_Shadowcopy"))
+| extend Indicator = "ShadowCopyDeletion"
+| project Timestamp, DeviceName, Indicator, Detail = ProcessCommandLine,
+    InitiatingProcessFileName, InitiatingProcessId, Extensions = dynamic([]);
+
+// ─── 3. Backup Catalog Deletion ──────────────────────────────────────────────
+let BackupDeletion =
+DeviceProcessEvents
+| where Timestamp > ago(1h)
+| where FileName =~ "wbadmin.exe" and ProcessCommandLine has_any ("delete catalog", "delete backup")
+| extend Indicator = "BackupDeletion"
+| project Timestamp, DeviceName, Indicator, Detail = ProcessCommandLine,
+    InitiatingProcessFileName, InitiatingProcessId, Extensions = dynamic([]);
+
+// ─── 4. Recovery Disabled ────────────────────────────────────────────────────
+let RecoveryDisabled =
+DeviceProcessEvents
+| where Timestamp > ago(1h)
+| where FileName =~ "bcdedit.exe" and ProcessCommandLine has_any ("recoveryenabled no", "bootstatuspolicy ignoreallfailures")
+| extend Indicator = "RecoveryDisabled"
+| project Timestamp, DeviceName, Indicator, Detail = ProcessCommandLine,
+    InitiatingProcessFileName, InitiatingProcessId, Extensions = dynamic([]);
+
+// ─── Combine All ─────────────────────────────────────────────────────────────
+union MassFileRenames, ShadowCopyDeletion, BackupDeletion, RecoveryDisabled
+| order by Timestamp desc

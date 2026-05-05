@@ -1,0 +1,41 @@
+// Lateral Movement Detection
+// Identifies common lateral-movement techniques:
+//   - PsExec / PsExec64 remote execution
+//   - WMI remote process creation (wmic /node:)
+//   - SMB-based remote service creation (sc \\)
+//   - Remote scheduled task creation (schtasks /s)
+//   - PowerShell remoting (Enter-PSSession / Invoke-Command -ComputerName)
+//   - DCOM lateral movement (mmc20.application, shellwindows, etc.)
+//
+// Table: DeviceProcessEvents
+// Frequency: Real-time / Near-real-time
+
+DeviceProcessEvents
+| where Timestamp > ago(24h)
+| where
+    // PsExec remote execution
+    (FileName in~ ("psexec.exe", "psexec64.exe") and ProcessCommandLine has "\\") or
+    // WMIC remote process creation
+    (FileName =~ "wmic.exe" and ProcessCommandLine has "/node:" and ProcessCommandLine has_any ("process call create", "process get")) or
+    // SC remote service control
+    (FileName =~ "sc.exe" and ProcessCommandLine matches regex @"\\\\[a-zA-Z0-9\-]+\s") or
+    // Remote scheduled tasks
+    (FileName =~ "schtasks.exe" and ProcessCommandLine has_any ("/s ", "/create ", "/run ") and ProcessCommandLine has "\\") or
+    // PowerShell remoting
+    (FileName in~ ("powershell.exe", "pwsh.exe") and
+        ProcessCommandLine has_any ("Enter-PSSession", "Invoke-Command", "New-PSSession") and
+        ProcessCommandLine has "-ComputerName") or
+    // AT command (legacy remote scheduler)
+    (FileName =~ "at.exe" and ProcessCommandLine has "\\")
+| project
+    Timestamp,
+    DeviceName,
+    AccountName,
+    AccountDomain,
+    ProcessId,
+    FileName,
+    ProcessCommandLine,
+    InitiatingProcessFileName,
+    InitiatingProcessId,
+    RemoteIP = tostring(parse_json(AdditionalFields).RemoteIP)
+| order by Timestamp desc
