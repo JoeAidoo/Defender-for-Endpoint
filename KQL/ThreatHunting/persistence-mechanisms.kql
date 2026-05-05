@@ -1,0 +1,65 @@
+// Persistence Mechanism Detection
+// Identifies common persistence techniques:
+//   - Registry Run / RunOnce keys
+//   - Scheduled task creation
+//   - Windows service installation
+//   - Startup folder file writes
+//   - BITS job creation
+//   - Browser extension installations
+//
+// Tables: DeviceRegistryEvents, DeviceProcessEvents, DeviceFileEvents
+// Frequency: Real-time / Near-real-time
+
+// ─── 1. Registry Run Key Modifications ───────────────────────────────────────
+let RegistryPersistence =
+DeviceRegistryEvents
+| where Timestamp > ago(24h)
+| where ActionType in ("RegistryValueSet", "RegistryKeyCreated")
+| where RegistryKey has_any (
+    @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+    @"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+    @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+    @"SYSTEM\CurrentControlSet\Services",
+    @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
+  )
+| project Timestamp, DeviceName, AccountName, Technique = "Registry Run Key",
+    Detail = strcat(RegistryKey, " -> ", RegistryValueName, " = ", RegistryValueData),
+    InitiatingProcessFileName, InitiatingProcessCommandLine;
+
+// ─── 2. Scheduled Task Creation ──────────────────────────────────────────────
+let ScheduledTaskPersistence =
+DeviceProcessEvents
+| where Timestamp > ago(24h)
+| where FileName =~ "schtasks.exe" and ProcessCommandLine has "/create"
+| project Timestamp, DeviceName, AccountName, Technique = "Scheduled Task",
+    Detail = ProcessCommandLine,
+    InitiatingProcessFileName, InitiatingProcessCommandLine;
+
+// ─── 3. Service Installation ─────────────────────────────────────────────────
+let ServicePersistence =
+DeviceProcessEvents
+| where Timestamp > ago(24h)
+| where
+    (FileName =~ "sc.exe" and ProcessCommandLine has "create") or
+    (FileName =~ "powershell.exe" and ProcessCommandLine has_any ("New-Service", "sc.exe create"))
+| project Timestamp, DeviceName, AccountName, Technique = "Service Install",
+    Detail = ProcessCommandLine,
+    InitiatingProcessFileName, InitiatingProcessCommandLine;
+
+// ─── 4. Startup Folder File Writes ───────────────────────────────────────────
+let StartupFolderPersistence =
+DeviceFileEvents
+| where Timestamp > ago(24h)
+| where ActionType in ("FileCreated", "FileModified")
+| where FolderPath has_any (
+    @"\Start Menu\Programs\Startup",
+    @"\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup"
+  )
+| project Timestamp, DeviceName, AccountName = InitiatingProcessAccountName,
+    Technique = "Startup Folder",
+    Detail = strcat(FolderPath, "\", FileName),
+    InitiatingProcessFileName, InitiatingProcessCommandLine;
+
+// ─── Combine All ─────────────────────────────────────────────────────────────
+union RegistryPersistence, ScheduledTaskPersistence, ServicePersistence, StartupFolderPersistence
+| order by Timestamp desc

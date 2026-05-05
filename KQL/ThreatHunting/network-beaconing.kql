@@ -1,0 +1,48 @@
+// C2 Beaconing Detection
+// Identifies devices making periodic, evenly-spaced outbound connections that are
+// characteristic of command-and-control (C2) beaconing behavior.
+//
+// Strategy: Group outbound connections per device+destination, compute the
+// standard deviation of inter-connection intervals.  A low stddev with a high
+// count is a strong beaconing indicator.
+//
+// Table: DeviceNetworkEvents
+// Frequency: Scheduled (run over 24-hour windows)
+
+let LookbackHours  = 24;
+let MinConnections = 10;         // Minimum connections to consider
+let MaxStdDevSecs  = 30;         // Maximum jitter (seconds) to flag as beaconing
+let ExcludedPorts  = dynamic([80, 443, 53]);   // Exclude common high-volume ports if desired
+
+DeviceNetworkEvents
+| where Timestamp > ago(LookbackHours * 1h)
+| where ActionType == "ConnectionSuccess"
+| where RemotePort !in (ExcludedPorts)          // Remove comment to exclude common ports
+| where isnotempty(RemoteIP)
+| summarize
+    ConnectionTimes = make_list(Timestamp),
+    ConnectionCount = count()
+    by DeviceName, RemoteIP, RemotePort, RemoteUrl
+| where ConnectionCount >= MinConnections
+// Compute sorted intervals between consecutive connections (in seconds)
+| extend SortedTimes = array_sort_asc(ConnectionTimes)
+| extend Intervals = series_subtract(array_slice(SortedTimes, 1, -1),
+                                     array_slice(SortedTimes, 0, -2))
+| extend IntervalSeconds = series_divide(
+    todynamic(Intervals),
+    todynamic(make_list(10000000))   // Convert 100ns ticks to seconds
+  )
+| extend
+    AvgIntervalSec = todouble(series_stats(IntervalSeconds).avg),
+    StdDevSec      = todouble(series_stats(IntervalSeconds).stdev)
+| where StdDevSec <= MaxStdDevSecs and AvgIntervalSec > 0
+| project
+    DeviceName,
+    RemoteIP,
+    RemotePort,
+    RemoteUrl,
+    ConnectionCount,
+    AvgIntervalSec      = round(AvgIntervalSec, 1),
+    StdDevSec           = round(StdDevSec, 1),
+    BeaconingScore      = round((1 - (StdDevSec / (AvgIntervalSec + 1))) * 100, 1)
+| order by BeaconingScore desc

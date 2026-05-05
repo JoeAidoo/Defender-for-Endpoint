@@ -1,0 +1,45 @@
+// Suspicious PowerShell Execution
+// Detects PowerShell invocations that use common obfuscation or evasion techniques:
+//   - Encoded commands (-EncodedCommand / -enc)
+//   - Execution policy bypass flags
+//   - Hidden window + NoProfile combinations
+//   - Known download-cradle patterns (Net.WebClient, Invoke-WebRequest, IEX)
+//
+// Table: DeviceProcessEvents
+// Frequency: Real-time / Near-real-time
+
+DeviceProcessEvents
+| where Timestamp > ago(24h)
+| where FileName in~ ("powershell.exe", "pwsh.exe")
+| where
+    // Encoded command
+    ProcessCommandLine has_any ("-EncodedCommand", "-enc ", "-ec ") or
+    // Execution policy bypass
+    ProcessCommandLine has_any ("-ExecutionPolicy Bypass", "-ep bypass", "-nop") or
+    // Hidden window + no profile (common in malware)
+    (ProcessCommandLine has "-WindowStyle Hidden" and ProcessCommandLine has "-NonInteractive") or
+    // Download cradles
+    ProcessCommandLine has_any (
+        "Net.WebClient",
+        "Invoke-WebRequest",
+        "wget ",
+        "curl ",
+        "DownloadString",
+        "DownloadFile",
+        "IEX(",
+        "Invoke-Expression"
+    ) or
+    // AMSI bypass patterns
+    ProcessCommandLine has_any ("amsiInitFailed", "AmsiScanBuffer", "[Ref].Assembly")
+| project
+    Timestamp,
+    DeviceName,
+    AccountName,
+    AccountDomain,
+    ProcessId,
+    FileName,
+    ProcessCommandLine,
+    InitiatingProcessFileName,
+    InitiatingProcessCommandLine,
+    InitiatingProcessParentFileName
+| order by Timestamp desc
